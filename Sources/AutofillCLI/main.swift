@@ -1,19 +1,69 @@
 import Foundation
 import AutofillExtractor
 
-let extractor = AutofillExtractor()
+let args = CommandLine.arguments
 
 // Parse optional --browsers flag
 var browserFilter: Set<String>? = nil
-if let idx = CommandLine.arguments.firstIndex(of: "--browsers"),
-   idx + 1 < CommandLine.arguments.count {
-    let names = CommandLine.arguments[(idx + 1)...].prefix(while: { !$0.hasPrefix("--") })
+if let idx = args.firstIndex(of: "--browsers"),
+   idx + 1 < args.count {
+    let names = args[(idx + 1)...].prefix(while: { !$0.hasPrefix("--") })
     browserFilter = Set(names.map { $0.lowercased() })
 }
 
-let jsonOutput = CommandLine.arguments.contains("--json")
+let jsonOutput = args.contains("--json")
+let dbMode = args.contains("--db")
+let profileMode = args.contains("--profile")
+let searchQuery = args.firstIndex(of: "--search").flatMap { idx in
+    idx + 1 < args.count ? args[idx + 1] : nil
+}
+let tagSearch: [String]? = {
+    guard let idx = args.firstIndex(of: "--tags"), idx + 1 < args.count else { return nil }
+    var tags: [String] = []
+    for i in (idx + 1)..<args.count {
+        if args[i].hasPrefix("--") { break }
+        tags.append(args[i])
+    }
+    return tags.isEmpty ? nil : tags
+}()
 
+// If querying existing DB
+if profileMode || searchQuery != nil || tagSearch != nil {
+    let homeDir = FileManager.default.homeDirectoryForCurrentUser.path
+    let dbPath = "\(homeDir)/ai-browser-profile/memories.db"
+    guard FileManager.default.fileExists(atPath: dbPath) else {
+        print("No database found at \(dbPath). Run without --profile first to extract.")
+        exit(1)
+    }
+    let db = try ProfileDatabase(path: dbPath)
+
+    if let tags = tagSearch {
+        let results = db.search(tags: tags, limit: 20)
+        for r in results { print("\(r.key): \(r.value)") }
+    } else if let query = searchQuery {
+        let results = db.textSearch(query: query, limit: 15)
+        for r in results { print("\(r.key): \(r.value)") }
+    } else {
+        print(db.profileText())
+    }
+    exit(0)
+}
+
+// Extract from browsers
+let extractor = AutofillExtractor()
 let result = extractor.extractAll(browsers: browserFilter)
+
+// Write to DB if requested
+if dbMode {
+    let homeDir = FileManager.default.homeDirectoryForCurrentUser.path
+    let dbPath = "\(homeDir)/ai-browser-profile/memories.db"
+    let db = try ProfileDatabase(path: dbPath)
+    db.ingestProfile(result)
+    print("Ingested \(result.all.count) entries into \(dbPath)")
+    print()
+    print(db.profileText())
+    exit(0)
+}
 
 if jsonOutput {
     let encoder = JSONEncoder()
@@ -50,7 +100,6 @@ if jsonOutput {
     printMulti("Address", ["street_address", "address_line_2", "city", "state", "zip", "country"])
     printMulti("Payment", ["card_holder_name", "card_expiry", "card_nickname"])
 
-    // Top tools from history
     let tools = result.tools.sorted {
         (Int($0.value) ?? 0) > (Int($1.value) ?? 0)
     }.prefix(15)
@@ -63,7 +112,6 @@ if jsonOutput {
         print()
     }
 
-    // Accounts from logins (group by email/username)
     let accountEntries = result.accounts.filter { $0.key.hasPrefix("account:") }
     var accountsByUser: [String: [String]] = [:]
     for entry in accountEntries {
@@ -72,7 +120,7 @@ if jsonOutput {
     }
     if !accountsByUser.isEmpty {
         print("[Accounts]")
-        for (user, domains) in accountsByUser.sorted(by: { $0.value.count > $1.value.count }) {
+        for (user, domains) in accountsByUser.sorted(by: { $0.value.count > $1.value.count }).prefix(10) {
             let shown = domains.prefix(6)
             let extra = domains.count > 6 ? " +\(domains.count - 6)" : ""
             print("  \(user): \(shown.joined(separator: ", "))\(extra)")
@@ -80,7 +128,6 @@ if jsonOutput {
         print()
     }
 
-    // Bookmark count
     let bmCount = result.bookmarks.count
     if bmCount > 0 {
         let knownServices = result.bookmarks.filter { $0.key.hasPrefix("tool:") }.count
