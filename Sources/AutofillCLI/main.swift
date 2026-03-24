@@ -23,44 +23,70 @@ if jsonOutput {
         print(json)
     }
 } else {
-    // Human-readable output
-    let deduped = result.deduplicated
+    let grouped = result.grouped
 
-    print("=== Autofill Profile ===\n")
+    print("=== Browser Profile ===\n")
 
-    // Group by category
-    let identityKeys = ["first_name", "last_name", "full_name", "email", "phone",
-                        "date_of_birth", "gender", "username", "company"]
-    let addressKeys = ["street_address", "address_line_2", "city", "state", "zip", "country"]
-    let paymentKeys = ["card_holder_name", "card_expiry", "card_nickname"]
-
-    func printSection(_ title: String, _ keys: [String]) {
+    func printMulti(_ title: String, _ keys: [String]) {
         var found = false
         for key in keys {
-            if let val = deduped[key] {
+            if let vals = grouped[key], !vals.isEmpty {
                 if !found {
                     print("[\(title)]")
                     found = true
                 }
-                print("  \(key): \(val)")
+                if vals.count == 1 {
+                    print("  \(key): \(vals[0])")
+                } else {
+                    print("  \(key): \(vals.joined(separator: ", "))")
+                }
             }
         }
         if found { print() }
     }
 
-    printSection("Identity", identityKeys)
-    printSection("Address", addressKeys)
-    printSection("Payment", paymentKeys)
+    printMulti("Identity", ["first_name", "last_name", "full_name", "email", "phone",
+                             "date_of_birth", "gender", "username", "company"])
+    printMulti("Address", ["street_address", "address_line_2", "city", "state", "zip", "country"])
+    printMulti("Payment", ["card_holder_name", "card_expiry", "card_nickname"])
 
-    // Unmapped autofill fields
-    let unmapped = deduped.filter { $0.key.hasPrefix("autofill:") }
-    if !unmapped.isEmpty {
-        print("[Other Form Fields]")
-        for (key, val) in unmapped.sorted(by: { $0.key < $1.key }) {
-            print("  \(key): \(val)")
+    // Top tools from history
+    let tools = result.tools.sorted {
+        (Int($0.value) ?? 0) > (Int($1.value) ?? 0)
+    }.prefix(15)
+    if !tools.isEmpty {
+        print("[Top Tools]")
+        for tool in tools {
+            let name = tool.key.replacingOccurrences(of: "tool:", with: "")
+            print("  \(name) (\(tool.value) visits)")
         }
         print()
     }
 
-    print("Total: \(result.addresses.count) address fields, \(result.formFields.count) form fields, \(result.cards.count) card entries")
+    // Accounts from logins (group by email/username)
+    let accountEntries = result.accounts.filter { $0.key.hasPrefix("account:") }
+    var accountsByUser: [String: [String]] = [:]
+    for entry in accountEntries {
+        let domain = entry.key.replacingOccurrences(of: "account:", with: "")
+        accountsByUser[entry.value, default: []].append(domain)
+    }
+    if !accountsByUser.isEmpty {
+        print("[Accounts]")
+        for (user, domains) in accountsByUser.sorted(by: { $0.value.count > $1.value.count }) {
+            let shown = domains.prefix(6)
+            let extra = domains.count > 6 ? " +\(domains.count - 6)" : ""
+            print("  \(user): \(shown.joined(separator: ", "))\(extra)")
+        }
+        print()
+    }
+
+    // Bookmark count
+    let bmCount = result.bookmarks.count
+    if bmCount > 0 {
+        let knownServices = result.bookmarks.filter { $0.key.hasPrefix("tool:") }.count
+        let unknownDomains = bmCount - knownServices
+        print("[Bookmarks] \(bmCount) unique (\(knownServices) known services, \(unknownDomains) other domains)\n")
+    }
+
+    print("Total: \(result.addresses.count) address, \(result.formFields.count) form, \(result.cards.count) card, \(result.tools.count) tool, \(result.accounts.count) account, \(result.bookmarks.count) bookmark entries")
 }

@@ -103,6 +103,71 @@ let browserPaths: [(name: String, path: URL)] = {
     ]
 }()
 
+/// Safari data directory
+let safariPath: URL = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Safari")
+
+/// Firefox profiles directory
+let firefoxPath: URL = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Application Support/Firefox/Profiles")
+
+/// Domain → friendly service name (for history & bookmarks)
+let serviceNames: [String: String] = [
+    "github.com": "GitHub", "gitlab.com": "GitLab", "stackoverflow.com": "Stack Overflow",
+    "figma.com": "Figma", "notion.so": "Notion", "trello.com": "Trello",
+    "slack.com": "Slack", "app.slack.com": "Slack",
+    "linear.app": "Linear", "vercel.com": "Vercel", "netlify.com": "Netlify",
+    "aws.amazon.com": "AWS", "console.cloud.google.com": "GCP",
+    "portal.azure.com": "Azure", "chatgpt.com": "ChatGPT", "chat.openai.com": "ChatGPT",
+    "claude.ai": "Claude", "console.anthropic.com": "Anthropic Console",
+    "docs.google.com": "Google Docs", "sheets.google.com": "Google Sheets",
+    "drive.google.com": "Google Drive", "mail.google.com": "Gmail",
+    "calendar.google.com": "Google Calendar", "meet.google.com": "Google Meet",
+    "twitter.com": "X/Twitter", "x.com": "X/Twitter",
+    "linkedin.com": "LinkedIn", "www.linkedin.com": "LinkedIn",
+    "instagram.com": "Instagram", "www.instagram.com": "Instagram",
+    "facebook.com": "Facebook", "www.facebook.com": "Facebook",
+    "reddit.com": "Reddit", "www.reddit.com": "Reddit",
+    "youtube.com": "YouTube", "www.youtube.com": "YouTube",
+    "open.spotify.com": "Spotify",
+    "dashboard.stripe.com": "Stripe", "stripe.com": "Stripe",
+    "supabase.com": "Supabase",
+    "firebase.google.com": "Firebase",
+    "sentry.io": "Sentry",
+    "posthog.com": "PostHog", "us.posthog.com": "PostHog",
+    "mixpanel.com": "Mixpanel",
+    "app.apollo.io": "Apollo",
+    "quickbooks.intuit.com": "QuickBooks",
+    "web.whatsapp.com": "WhatsApp",
+    "discord.com": "Discord",
+    "teams.microsoft.com": "Microsoft Teams",
+    "canva.com": "Canva", "www.canva.com": "Canva",
+    "excalidraw.com": "Excalidraw",
+    "codesandbox.io": "CodeSandbox",
+    "codepen.io": "CodePen",
+    "app.cal.com": "Cal.com",
+    "calendly.com": "Calendly",
+    "my.openphone.com": "OpenPhone",
+    "mail.missiveapp.com": "Missive",
+    "app.gusto.com": "Gusto",
+    "coinbase.com": "Coinbase", "www.coinbase.com": "Coinbase",
+    "polymarket.com": "Polymarket",
+    "producthunt.com": "Product Hunt", "www.producthunt.com": "Product Hunt",
+    "upwork.com": "Upwork", "www.upwork.com": "Upwork",
+    "fiverr.com": "Fiverr", "www.fiverr.com": "Fiverr",
+]
+
+/// Extract domain from a URL string.
+func extractDomain(_ urlString: String) -> String? {
+    guard let url = URL(string: urlString), let host = url.host else { return nil }
+    // Skip internal schemes
+    let scheme = url.scheme ?? ""
+    if ["chrome", "chrome-extension", "about", "javascript", "edge", "brave", "file"].contains(scheme) {
+        return nil
+    }
+    return host
+}
+
 // MARK: - Field Name Cleaning
 
 /// Clean a raw autofill field name to a normalized key.

@@ -1,25 +1,26 @@
 import Foundation
 
-/// Extracts autofill data from Chromium-based browsers on macOS.
+/// Extracts user profile data from Chromium-based browsers on macOS.
 /// Zero external dependencies — uses only system SQLite and Foundation.
+///
+/// Sources: autofill (Web Data), history, logins, bookmarks.
+/// Supports: Arc, Chrome, Brave, Edge, Safari, Firefox.
 public struct AutofillExtractor: Sendable {
 
     public init() {}
 
-    /// Extract autofill data from all detected Chromium browsers.
+    /// Extract profile data from all detected browsers.
     /// - Parameter browsers: Optional filter — e.g. ["arc", "chrome"]. Nil = all.
-    /// - Returns: Combined extraction result.
-    public func extractAll(browsers: Set<String>? = nil) -> AutofillResult {
-        var result = AutofillResult()
+    /// - Returns: Combined browser profile.
+    public func extractAll(browsers: Set<String>? = nil) -> BrowserProfile {
+        var result = BrowserProfile()
 
+        // 1. Autofill — addresses, form fields, credit cards
         for (browserName, basePath) in browserPaths {
-            if let filter = browsers, !filter.contains(browserName) {
-                continue
-            }
+            if let filter = browsers, !filter.contains(browserName) { continue }
             guard FileManager.default.fileExists(atPath: basePath.path) else { continue }
 
-            let profiles = findProfiles(in: basePath)
-            for profile in profiles {
+            for profile in findProfiles(in: basePath) {
                 let webData = profile.appendingPathComponent("Web Data")
                 guard FileManager.default.fileExists(atPath: webData.path) else { continue }
 
@@ -35,73 +36,38 @@ public struct AutofillExtractor: Sendable {
             }
         }
 
+        // 2. History — top tools/services
+        result.tools = HistoryExtractor().extract(browsers: browsers)
+
+        // 3. Logins — saved accounts and emails
+        result.accounts = LoginsExtractor().extract(browsers: browsers)
+
+        // 4. Bookmarks — bookmarked services and domains
+        result.bookmarks = BookmarksExtractor().extract(browsers: browsers)
+
         return result
     }
 
-    /// Extract from a specific Web Data file.
-    public func extractWebData(browser: String, profileName: String, webDataPath: URL) -> AutofillResult? {
+    /// Extract autofill data from a specific Web Data file.
+    public func extractWebData(browser: String, profileName: String, webDataPath: URL) -> BrowserProfile? {
         guard let tmpDB = copyToTemp(webDataPath) else { return nil }
         defer { try? FileManager.default.removeItem(at: tmpDB.deletingLastPathComponent()) }
 
-        var result = AutofillResult()
+        var result = BrowserProfile()
         let sourcePrefix = "autofill:\(browser):\(profileName)"
 
         guard let db = try? SQLiteDatabase(path: tmpDB.path) else { return nil }
 
-        // 1. Structured address profiles
         extractAddresses(db: db, source: sourcePrefix, into: &result)
-
-        // 2. Form autofill entries
         extractFormFields(db: db, browser: browser, profileName: profileName, into: &result)
-
-        // 3. Credit card metadata (no card numbers)
         extractCards(db: db, browser: browser, profileName: profileName, into: &result)
 
         return result
     }
 
-    // MARK: - Private
+    // MARK: - Private (Autofill)
 
-    private func findProfiles(in basePath: URL) -> [URL] {
-        guard let contents = try? FileManager.default.contentsOfDirectory(
-            at: basePath, includingPropertiesForKeys: nil
-        ) else { return [] }
-
-        return contents
-            .filter { $0.hasDirectoryPath }
-            .filter { $0.lastPathComponent == "Default" || $0.lastPathComponent.hasPrefix("Profile ") }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-    }
-
-    private func copyToTemp(_ src: URL) -> URL? {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: src.path) else { return nil }
-
-        let tmpDir = fm.temporaryDirectory.appendingPathComponent("autofill_\(UUID().uuidString)")
-        do {
-            try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-            let dst = tmpDir.appendingPathComponent(src.lastPathComponent)
-            try fm.copyItem(at: src, to: dst)
-
-            // Copy WAL/SHM files if they exist
-            for suffix in ["-wal", "-shm"] {
-                let walSrc = src.deletingLastPathComponent()
-                    .appendingPathComponent(src.lastPathComponent + suffix)
-                if fm.fileExists(atPath: walSrc.path) {
-                    let walDst = tmpDir.appendingPathComponent(src.lastPathComponent + suffix)
-                    try fm.copyItem(at: walSrc, to: walDst)
-                }
-            }
-
-            return dst
-        } catch {
-            try? fm.removeItem(at: tmpDir)
-            return nil
-        }
-    }
-
-    private func extractAddresses(db: SQLiteDatabase, source: String, into result: inout AutofillResult) {
-        // Get use counts per guid
+    private func extractAddresses(db: SQLiteDatabase, source: String, into result: inout BrowserProfile) {
         var useCounts: [String: Int] = [:]
         if let rows = try? db.queryWithInts("SELECT guid, use_count FROM addresses") {
             for row in rows {
@@ -111,7 +77,6 @@ public struct AutofillExtractor: Sendable {
             }
         }
 
-        // Extract address type tokens
         guard let rows = try? db.query(
             "SELECT guid, type, value FROM address_type_tokens WHERE value != ''"
         ) else { return }
@@ -131,11 +96,11 @@ public struct AutofillExtractor: Sendable {
                 tags = ["address"]
             }
 
-            result.addresses.append(AutofillEntry(key: key, value: value, tags: tags, source: source))
+            result.addresses.append(ProfileEntry(key: key, value: value, tags: tags, source: source))
         }
     }
 
-    private func extractFormFields(db: SQLiteDatabase, browser: String, profileName: String, into result: inout AutofillResult) {
+    private func extractFormFields(db: SQLiteDatabase, browser: String, profileName: String, into result: inout BrowserProfile) {
         guard let rows = try? db.queryWithInts(
             "SELECT name, value, count FROM autofill WHERE value != '' ORDER BY count DESC"
         ) else { return }
@@ -145,7 +110,6 @@ public struct AutofillExtractor: Sendable {
                   let value = row["value"] as? String,
                   let useCount = row["count"] as? Int else { continue }
 
-            // Skip noise
             if isNoiseField(rawField) { continue }
             if useCount < 2 { continue }
             if value.count > 500 { continue }
@@ -164,14 +128,14 @@ public struct AutofillExtractor: Sendable {
                 tags = inferTags(cleaned)
             }
 
-            result.formFields.append(AutofillEntry(
+            result.formFields.append(ProfileEntry(
                 key: key, value: value, tags: tags,
                 source: "form:\(browser):\(profileName)"
             ))
         }
     }
 
-    private func extractCards(db: SQLiteDatabase, browser: String, profileName: String, into result: inout AutofillResult) {
+    private func extractCards(db: SQLiteDatabase, browser: String, profileName: String, into result: inout BrowserProfile) {
         guard let rows = try? db.query(
             "SELECT name_on_card, expiration_month, expiration_year, nickname FROM credit_cards"
         ) else { return }
@@ -180,7 +144,7 @@ public struct AutofillExtractor: Sendable {
 
         for row in rows {
             if let name = row["name_on_card"], !name.isEmpty {
-                result.cards.append(AutofillEntry(
+                result.cards.append(ProfileEntry(
                     key: "card_holder_name", value: name,
                     tags: ["payment", "identity"], source: source
                 ))
@@ -188,13 +152,13 @@ public struct AutofillExtractor: Sendable {
             if let month = row["expiration_month"], let year = row["expiration_year"],
                !month.isEmpty, !year.isEmpty {
                 let expiry = String(format: "%02d/%@", Int(month) ?? 0, year)
-                result.cards.append(AutofillEntry(
+                result.cards.append(ProfileEntry(
                     key: "card_expiry", value: expiry,
                     tags: ["payment"], source: source
                 ))
             }
             if let nickname = row["nickname"], !nickname.isEmpty {
-                result.cards.append(AutofillEntry(
+                result.cards.append(ProfileEntry(
                     key: "card_nickname", value: nickname,
                     tags: ["payment"], source: source
                 ))

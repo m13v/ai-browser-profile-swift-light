@@ -3,11 +3,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "AutofillExtractor",
+    name: "BrowserProfileLight",
     platforms: [.macOS(.v13)],
     products: [
-        .library(name: "AutofillExtractor", targets: ["AutofillExtractor"]),
-        .executable(name: "autofill-cli", targets: ["AutofillCLI"]),
+        .library(name: "BrowserProfileLight", targets: ["AutofillExtractor"]),
+        .executable(name: "browser-profile-cli", targets: ["AutofillCLI"]),
     ],
     targets: [
         .target(name: "AutofillExtractor"),
